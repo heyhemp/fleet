@@ -20,7 +20,7 @@ use tokio::io::AsyncWriteExt;
 use ts_rs::TS;
 
 /// Default GitHub Releases manifest endpoint.
-pub const DEFAULT_MANIFEST_URL: &str = "https://github.com/aarondfrancis/fleet/releases/latest/download/latest.json";
+pub const DEFAULT_MANIFEST_URL: &str = "https://github.com/heyhemp/fleet/releases/latest/download/latest.json";
 
 /// Optional environment override for testing against a local or forked manifest.
 pub const UPDATE_URL_ENV: &str = "RUNNER_DASHBOARD_UPDATE_URL";

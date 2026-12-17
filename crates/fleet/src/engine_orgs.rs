@@ -228,7 +228,7 @@ impl Engine {
     /// Organization runners for every org, then runner releases when due.
     pub async fn poll_github_runners(&self) {
         self.poll_github(
-            async |client, org| client.org_runners(&org.login).await,
+            async |client, org| client.runners(&org.login, &org.repo_scope).await,
             // A 403 here means the credential can't list runners. Fetching the token
             // again picks up a fix such as `gh auth refresh --scopes admin:org`.
             |e| matches!(e, GithubError::Unauthorized | GithubError::Forbidden(_)),
@@ -329,7 +329,7 @@ impl Engine {
         };
         let client = GithubClient::new(&api_base, &token);
         let runners = client
-            .org_runners(&login)
+            .runners(&login, &org.repo_scope)
             .await
             .map_err(|e| EngineError::Invalid(self.github_error_text(&org, &e)))?;
 
@@ -365,7 +365,7 @@ impl Engine {
             .map_err(|e| EngineError::Invalid(e.to_string()))?;
         let client = GithubClient::new(&org.api_base, &token);
         client
-            .org_runners(&org.login)
+            .runners(&org.login, &org.repo_scope)
             .await
             .map_err(|e| EngineError::Invalid(self.github_error_text(&org, &e)))?;
         self.commit_org(move |state| {
@@ -398,7 +398,7 @@ impl Engine {
         let org = self.find_org(login)?;
         let token = token.trim().to_string();
         let client = GithubClient::new(&org.api_base, &token);
-        client.org_runners(&org.login).await?;
+        client.runners(&org.login, &org.repo_scope).await?;
         self.commit_org(move |state| {
             state.check_org(&org)?;
             state.save_credential(&key, &token, |c| {

@@ -1,7 +1,9 @@
 //! Read-only GitHub REST client for org runners, in-flight jobs and runner releases.
 //!
 //! - Runners: `GET /orgs/{org}/actions/runners` (fine-grained PAT: org
-//!   "Self-hosted runners: read"; classic: `admin:org`).
+//!   "Self-hosted runners: read"; classic: `admin:org`). A personal account has no
+//!   account-level runners, so for a user we list `GET /repos/{user}/{r}/actions/runners`
+//!   across the repos in scope (classic: `repo`).
 //! - Jobs: there is no org-wide jobs endpoint, so we list
 //!   `GET /repos/{o}/{r}/actions/runs?status=queued|in_progress` per repo in scope,
 //!   then `GET .../runs/{id}/jobs` (repo "Actions: read").
@@ -343,6 +345,56 @@ impl GithubClient {
         Ok(runners.items.into_iter().map(RawRunner::into_model).collect())
     }
 
+    async fn is_user(&self, login: &str) -> Result<bool, GithubError> {
+        match self.get(&format!("/users/{login}")).await {
+            Ok(page) => Ok(page.body["type"].as_str() == Some("User")),
+            Err(GithubError::NotFound(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Runners for an organization, or for a personal account, the repository runners across
+    /// the repos in scope.
+    pub async fn runners(&self, login: &str, scope: &RepoScope) -> Result<Vec<GhRunner>, GithubError> {
+        if !self.is_user(login).await? {
+            return self.org_runners(login).await;
+        }
+        let repos = match scope {
+            RepoScope::Selected { repos } => repos.iter().take(MAX_REPOS).cloned().collect(),
+            RepoScope::Recent { .. } | RepoScope::None => self.recent_repos(login, MAX_REPOS).await?,
+        };
+        let results: Vec<Result<Collection<RawRunner>, GithubError>> = stream::iter(repos)
+            .map(|repo| async move {
+                self.collection::<RawRunner>(
+                    &format!("/repos/{login}/{repo}/actions/runners"),
+                    "runners",
+                    100,
+                    MAX_RUNNER_PAGES,
+                )
+                .await
+            })
+            .buffer_unordered(CONCURRENCY)
+            .collect()
+            .await;
+        let mut runners: Vec<GhRunner> = Vec::new();
+        for result in results {
+            match result {
+                Ok(page) if page.truncated => {
+                    return Err(GithubError::Incomplete(format!(
+                        "Couldn't read all of a {login} repository's runners within {MAX_RUNNER_PAGES} pages."
+                    )));
+                }
+                Ok(page) => runners.extend(page.items.into_iter().map(RawRunner::into_model)),
+                // Repos where the token can't manage runners simply have none we can see.
+                Err(GithubError::NotFound(_)) | Err(GithubError::Forbidden(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        runners.sort_by_key(|r| r.id);
+        runners.dedup_by_key(|r| r.id);
+        Ok(runners)
+    }
+
     /// The latest page of published `actions/runner` releases, newest first.
     pub async fn runner_releases(&self) -> Result<Vec<RunnerRelease>, GithubError> {
         #[derive(Deserialize)]
@@ -379,11 +431,14 @@ impl GithubClient {
             return Ok(Vec::new());
         }
         let per_page = max.clamp(1, 100);
-        let v = self
-            .get(&format!(
-                "/orgs/{org}/repos?sort=pushed&direction=desc&per_page={per_page}"
-            ))
-            .await?;
+        // `/users/{user}/repos` lists public repos only; `/user/repos` includes the signed-in
+        // user's private ones.
+        let path = if self.is_user(org).await? {
+            format!("/user/repos?affiliation=owner&sort=pushed&direction=desc&per_page={per_page}")
+        } else {
+            format!("/orgs/{org}/repos?sort=pushed&direction=desc&per_page={per_page}")
+        };
+        let v = self.get(&path).await?;
         let repos: Vec<Repo> = decode(v.body)?;
         Ok(repos
             .into_iter()
@@ -657,6 +712,36 @@ mod tests {
         assert!(runners[100].busy);
         assert_eq!(runners[0].labels, vec!["self-hosted", "macOS"]);
         assert_eq!(client.rate_limit().unwrap().remaining, 4990);
+    }
+
+    #[tokio::test]
+    async fn personal_account_runners_come_from_its_repositories() {
+        let router = Router::new()
+            .route(
+                "/users/{login}",
+                get(|| async { Json(json!({"login": "me", "type": "User"})) }),
+            )
+            .route(
+                "/user/repos",
+                get(|| async { Json(json!([{"name": "app"}, {"name": "old", "archived": true}, {"name": "site"}])) }),
+            )
+            .route(
+                "/repos/{owner}/{repo}/actions/runners",
+                get(|Path((owner, repo)): Path<(String, String)>| async move {
+                    assert_eq!(owner, "me");
+                    match repo.as_str() {
+                        "app" => (
+                            AxStatus::OK,
+                            Json(json!({"total_count": 1, "runners": [runner(7, "Macmini", true)]})),
+                        ),
+                        _ => (AxStatus::FORBIDDEN, Json(json!({"message": "Must have admin rights"}))),
+                    }
+                }),
+            );
+        let client = GithubClient::new(&serve(router).await, "t");
+        let runners = client.runners("me", &RepoScope::Recent { max_repos: 5 }).await.unwrap();
+        assert_eq!(runners.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Macmini"]);
+        assert!(runners[0].busy);
     }
 
     #[test]
