@@ -49,8 +49,10 @@ export function RunnerDetail({
 
   const drift = driftText(r);
   const labelDrift = labels.some((l) => l.declared === false || l.github === false);
+  // Fleet links runners it didn't install to a machine by host label; it never reads or plans them.
+  const managed = r.desired?.role.kind !== "undeclared";
   const checks = [
-    {
+    managed && {
       label: "Installed",
       ok: r.installed === "yes",
       detail: local
@@ -62,7 +64,7 @@ export function RunnerDetail({
       ok: r.connected === "yes",
       detail: gh ? `${gh.status}${gh.stale ? `, as of ${timeAgo(gh.asOf, now)} · stale` : ""}` : "Not in GitHub's list",
     },
-    {
+    managed && {
       label: "Matches inventory",
       ok: !r.desired || (!!r.desired.status && !drift),
       detail: !r.desired ? "Not in inventory" : !r.desired.status ? "Not checked yet" : drift ?? "In sync",
@@ -72,7 +74,7 @@ export function RunnerDetail({
       ok: !labelDrift,
       detail: labelDrift ? "Declared and GitHub labels differ" : `${labels.length} ${labels.length === 1 ? "label" : "labels"} in sync`,
     },
-  ];
+  ].filter((c) => !!c);
   const allChecksPass = checks.every((c) => c.ok) && r.warnings.length === 0;
   const checkedAt = local?.asOf ?? gh?.asOf ?? null;
 

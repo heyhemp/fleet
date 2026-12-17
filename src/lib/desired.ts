@@ -54,7 +54,7 @@ export function roleLabel(role: DesiredRunnerRole): string {
     case "decommission":
       return "Declared for decommission";
     case "undeclared":
-      return "Not in the inventory";
+      return "Not managed by Fleet";
   }
 }
 
@@ -88,7 +88,8 @@ export function isBuiltinLabel(label: string): boolean {
 
 /** Declared labels against GitHub's, for a side-by-side view. */
 export function runnerLabelRows(r: RunnerView): { label: string; declared: boolean | null; github: boolean | null }[] {
-  const desired = r.desired?.desiredLabels;
+  // A runner Fleet didn't install keeps its own labels; the host's declared ones don't apply.
+  const desired = r.desired?.role.kind === "undeclared" ? undefined : r.desired?.desiredLabels;
   const actual = r.github?.labels;
   if (!desired) return (actual ?? []).map((label) => ({ label, declared: null, github: true }));
 

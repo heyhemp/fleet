@@ -83,6 +83,15 @@ describe("desired state on runners and machines", () => {
     ]);
     expect(runnerLabelRows({ ...r, desired: null }).map((row) => row.declared)).toEqual([null, null, null]);
   });
+
+  it("doesn't hold a runner Fleet didn't install to its machine's labels", () => {
+    const r = structuredClone(runner("mini-02"));
+    r.desired!.role = { kind: "undeclared" };
+    r.desired!.desiredLabels = ["fleet", "macos-build", "host-mini"];
+    r.github!.labels = ["self-hosted", "Linux", "host-mini"];
+    expect(roleLabel(r.desired!.role)).toBe("Not managed by Fleet");
+    expect(runnerLabelRows(r).every((row) => row.declared === null && row.github)).toBe(true);
+  });
 });
 
 describe("which pages show a change", () => {
